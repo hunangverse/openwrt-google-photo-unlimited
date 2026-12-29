@@ -9,6 +9,8 @@ panduan langkah demi langkah, status, riwayat upload, dan log.
 
 ## Syarat
 
+- **Tidak perlu Docker.** Semuanya jalan native di OpenWrt: service procd
+  biasa + Python + satu binary. Tidak ada container yang dipasang.
 - OpenWrt arsitektur **aarch64** (ARM 64-bit), misalnya STB/TV box Armbian,
   Raspberry Pi 3/4/5, router ARM64.
 - Ruang kosong minimal ±80 MB (binary 19 MB + Python). Kalau penyimpanan
