@@ -1,0 +1,16 @@
+{
+	"luci-app-google-unlimited": {
+		"description": "Grant access to luci-app-google-unlimited backend",
+		"read": {
+			"file": {
+				"/usr/libexec/google-unlimited": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/libexec/google-unlimited": [ "exec" ],
+				"/tmp/gu-token": [ "write" ]
+			}
+		}
+	}
+}

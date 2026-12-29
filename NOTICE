@@ -1,0 +1,6 @@
+Google Photo Unlimited untuk OpenWrt
+Copyright (c) 2026 para kontributor proyek ini. Lisensi MIT (lihat LICENSE).
+
+Mesin upload memakai gotohp (https://github.com/xob0t/gotohp),
+Copyright (c) 2024 xob0t, lisensi MIT — teks lengkap di NOTICE-gotohp.txt.
+Binary gotohp-cli aarch64 di Releases adalah build dari proyek tersebut.

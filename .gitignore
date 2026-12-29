@@ -1,0 +1,5 @@
+release/
+luci-app/build/
+*.ipk
+__pycache__/
+.wrangler/

@@ -1,0 +1,208 @@
+#!/usr/bin/python3
+"""Backend luci-app-google-unlimited.
+
+Mengontrol service google-unlimited (watcher.py + gotohp-cli).
+Lokasi data dibaca dari UCI google-unlimited.main.home
+(default /opt/google-unlimited, fallback instalasi lama di
+/mnt/docker/compose/google-unlimited).
+Subcommand: status | start | stop | restart | enable | disable |
+            set-dirs <dir...> | login
+login membaca oauth_token dari /tmp/gu-token (ditulis LuCI),
+memasukkannya ke gotohp.config, lalu menghapus file tokennya.
+Semua output JSON ke stdout.
+"""
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+
+INIT = "/etc/init.d/google-unlimited"
+TOKEN_FILE = "/tmp/gu-token"
+
+
+def home_dir():
+    try:
+        r = subprocess.run(["uci", "-q", "get", "google-unlimited.main.home"],
+                           capture_output=True, text=True, timeout=5)
+        home = r.stdout.strip()
+        if home:
+            return home
+    except Exception:
+        pass
+    legacy = "/mnt/docker/compose/google-unlimited"
+    if os.path.exists(os.path.join(legacy, "watcher.py")):
+        return legacy
+    return "/opt/google-unlimited"
+
+
+BASE = home_dir()
+CLI = os.path.join(BASE, "gotohp-cli")
+CONFIG = os.path.join(BASE, "gotohp.config")
+WATCH_FILE = os.path.join(BASE, "watch_dirs.txt")
+DB = os.path.join(BASE, "gphotos.db")
+
+
+def out(obj):
+    print(json.dumps(obj))
+
+
+def pid_of_watcher():
+    try:
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                with open("/proc/%s/cmdline" % name, "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode(errors="ignore")
+            except OSError:
+                continue
+            if "watcher.py" in cmd and BASE in cmd:
+                return int(name)
+    except OSError:
+        pass
+    return None
+
+
+def watch_dirs():
+    try:
+        with open(WATCH_FILE) as f:
+            return [l.strip() for l in f if l.strip()]
+    except OSError:
+        return []
+
+
+def account():
+    """Email akun aktif dari gotohp-cli creds list, atau None."""
+    if not (os.path.exists(CONFIG) and os.path.getsize(CONFIG) > 0):
+        return None
+    try:
+        r = subprocess.run([CLI, "--config", CONFIG, "creds", "list"],
+                           capture_output=True, text=True, timeout=15)
+        for line in r.stdout.splitlines():
+            m = re.search(r"\*\s*(\S+@\S+)", line)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return None
+
+
+def history(limit=10):
+    rows = []
+    total = 0
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % DB, uri=True)
+        total = db.execute("SELECT COUNT(*) FROM uploaded").fetchone()[0]
+        for path, size, ts in db.execute(
+            "SELECT path, size, ts FROM uploaded ORDER BY ts DESC LIMIT ?",
+            (limit,),
+        ):
+            rows.append({"path": path, "size": size, "ts": ts})
+        db.close()
+    except Exception:
+        pass
+    return total, rows
+
+
+def recent_log(limit=30):
+    lines = []
+    try:
+        r = subprocess.run(["logread"], capture_output=True, text=True, timeout=10)
+        for line in r.stdout.splitlines():
+            if "watcher" in line or "upload" in line or "google-unlimited" in line:
+                idx = line.find("]: ")
+                lines.append(line[idx + 3:] if idx >= 0 else line)
+    except Exception:
+        pass
+    return lines[-limit:]
+
+
+def status():
+    pid = pid_of_watcher()
+    total, rows = history()
+    dirs = watch_dirs()
+    out({
+        "running": pid is not None,
+        "pid": pid,
+        "enabled": subprocess.run([INIT, "enabled"]).returncode == 0
+        if os.path.exists(INIT) else False,
+        "creds": os.path.exists(CONFIG) and os.path.getsize(CONFIG) > 0,
+        "account": account(),
+        "home": BASE,
+        "dirs": dirs,
+        "dirs_exist": [os.path.isdir(d) for d in dirs],
+        "total": total,
+        "history": rows,
+        "log": recent_log(),
+    })
+
+
+def service(action):
+    r = subprocess.run([INIT, action], capture_output=True, text=True, timeout=30)
+    out({"ok": r.returncode == 0, "action": action,
+         "output": (r.stdout + r.stderr).strip()[-500:]})
+
+
+def set_dirs(dirs):
+    dirs = [d.strip() for d in dirs if d.strip()]
+    if not dirs:
+        out({"ok": False, "error": "minimal satu folder"})
+        return
+    missing = [d for d in dirs if not os.path.isdir(d)]
+    os.makedirs(BASE, exist_ok=True)
+    with open(WATCH_FILE, "w") as f:
+        f.write("\n".join(dirs) + "\n")
+    restarted = False
+    if pid_of_watcher() is not None:
+        subprocess.run([INIT, "restart"], capture_output=True, timeout=30)
+        restarted = True
+    out({"ok": True, "dirs": dirs, "missing": missing, "restarted": restarted})
+
+
+def login():
+    try:
+        with open(TOKEN_FILE) as f:
+            token = f.read().strip()
+    except OSError:
+        token = ""
+    finally:
+        try:
+            os.unlink(TOKEN_FILE)
+        except OSError:
+            pass
+    if not token:
+        out({"ok": False, "error": "token kosong"})
+        return
+    os.makedirs(BASE, exist_ok=True)
+    r = subprocess.run([CLI, "--config", CONFIG, "creds", "add", "-"],
+                       input=token, capture_output=True, text=True, timeout=60)
+    if r.returncode != 0:
+        out({"ok": False,
+             "error": (r.stdout + r.stderr).strip()[-300:] or "login gagal"})
+        return
+    try:
+        os.chmod(CONFIG, 0o600)
+    except OSError:
+        pass
+    subprocess.run([INIT, "restart"], capture_output=True, timeout=30)
+    out({"ok": True, "account": account()})
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "status":
+        status()
+    elif cmd in ("start", "stop", "restart", "enable", "disable"):
+        service(cmd)
+    elif cmd == "set-dirs":
+        set_dirs(sys.argv[2:])
+    elif cmd == "login":
+        login()
+    else:
+        out({"ok": False, "error": "perintah tidak dikenal: " + cmd})
+
+
+if __name__ == "__main__":
+    main()

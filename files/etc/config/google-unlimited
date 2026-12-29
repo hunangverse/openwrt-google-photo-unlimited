@@ -1,0 +1,3 @@
+config google-unlimited 'main'
+	option home '/opt/google-unlimited'
+	option interval '60'
